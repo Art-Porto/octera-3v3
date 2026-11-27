@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""QUIT_MATERIAL override: same extruder moves as stock, plus PAUSE and TEMP.
+"""Material macros of the pack: QUIT_MATERIAL, OCTERA_LOAD_MATERIAL, START_PRINT.
 
-Regression guard for 2026-11-27: the touchscreen Retract and the stock macro
+Regression guard for 2026-11-27. The touchscreen Retract and the stock macro
 were measured on the printer (same E and F values, +37.9 mm net); the screen
-waits ~0.35 s between steps. The pack macro adds that wait (PAUSE, default 350
-ms, 0 = stock timing) and the nozzle temperature (TEMP, else the current
-target, else default_extruder_temp). Offline: renders the Jinja body with a
-fake printer, and runs the installer's comment_block on a stock-like file.
+waits ~0.35 s between steps. A first test print then failed: the stock
+LOAD_MATERIAL purged 160 mm in the air, the strand dried on the nozzle and the
+homes touched the bed through it (first layer ~20 mm high); LOAD/QUIT also left
+the extruder at 0.27 A. Offline: the Jinja bodies are rendered with a fake
+printer (Klipper's own delimiters), and the installer's comment_block runs on
+a stock-like file.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import jinja2
 
 REPO = Path(__file__).resolve().parents[1]
 CFG = REPO / "config/macros/octera-material.cfg"
+START = REPO / "config/kamp/Start_Print.cfg"
 COMMENT_LINE = 'comment_block "$MACROS_CFG" ' + "'" + "\\[gcode_macro QUIT_MATERIAL\\]" + "'"
 STOCK = """[gcode_macro QUIT_MATERIAL]
 gcode:
@@ -53,29 +56,61 @@ gcode:
 """
 
 
-def macro_body() -> str:
-    text = CFG.read_text(encoding="utf-8")
-    body = text.split("\ngcode:\n", 1)[1]
+class Raised(Exception):
+    pass
+
+
+def body_of(path: Path, section: str) -> str:
+    text = path.read_text(encoding="utf-8")
+    block = text[text.index("[gcode_macro %s]" % section):]
+    block = re.split(r"\n\[|\n# [A-Z]", block[1:], maxsplit=1)[0]
+    body = block.split("gcode:", 1)[1]
     return "\n".join(l[2:] if l.startswith("  ") else l for l in body.splitlines())
 
 
-def render(params: dict, target: float = 0.0, homed: str = "", z: float = 134.6) -> list[str]:
-    # Klipper's own delimiters: variables are {name}, blocks are {% %}.
+def render(path: Path, section: str, params: dict, **kw) -> list[str]:
     env = jinja2.Environment(trim_blocks=True, block_start_string="{%", block_end_string="%}",
                              variable_start_string="{", variable_end_string="}",
                              extensions=["jinja2.ext.do"])
+
+    def action_raise_error(msg):
+        raise Raised(msg)
+
+    env.globals["action_raise_error"] = action_raise_error
+    env.globals["action_respond_info"] = lambda msg: ""
     printer = {
-        "extruder": {"target": target},
-        "custom_macro": {"default_extruder_temp": 240},
-        "configfile": {"settings": {"extruder": {"min_extrude_temp": 170.0}}},
-        "toolhead": {"homed_axes": homed, "position": {"z": z},
+        "extruder": {"target": kw.get("target", 0.0)},
+        "custom_macro": {"default_extruder_temp": 240, "default_bed_temp": 55, "g28_ext_temp": 140},
+        "configfile": {"settings": {"extruder": {"min_extrude_temp": 170.0},
+                                    "printer": {"max_accel": 5000}}},
+        "toolhead": {"homed_axes": kw.get("homed", ""),
                      "axis_maximum": {"x": 300.0, "y": 300.0, "z": 330.0}},
+        "gcode_move": {"gcode_position": {"z": kw.get("z", 134.6)},
+                       "homing_origin": {"z": kw.get("origin", 0.0)}},
+        "print_stats": {"state": kw.get("state", "standby")},
+        "gcode_macro START_PRINT": {"prepare": kw.get("prepare", 0)},
+        "output_pin ADAPTIVE_BED_MESH": {"value": 1},
+        "output_pin FULL_BED_MESH": {"value": 0},
+        "output_pin ADAPTIVE_PURGE_LINE": {"value": 1},
+        "bed_mesh": {"profile_name": "default"},
     }
-    out = env.from_string(macro_body()).render(printer=printer, params=params)
-    return [l.strip() for l in out.splitlines() if l.strip()]
+    out = env.from_string(body_of(path, section)).render(printer=printer, params=params)
+    return [l.strip() for l in out.splitlines() if l.strip() and not l.strip().startswith("#")]
 
 
-def moves(lines: list[str]) -> list[tuple[float, int]]:
+def quit_(params=None, **kw):
+    return render(CFG, "QUIT_MATERIAL", params or {}, **kw)
+
+
+def load_(params=None, **kw):
+    return render(CFG, "OCTERA_LOAD_MATERIAL", params or {}, **kw)
+
+
+def start(params=None, **kw):
+    return render(START, "START_PRINT", params or {}, **kw)
+
+
+def moves(lines):
     return [(float(m.group(1)), int(m.group(2)))
             for l in lines if (m := re.fullmatch(r"G1 E(-?[\d.]+) F(\d+)", l))]
 
@@ -86,50 +121,96 @@ def run() -> dict:
     def check(name, ok, detail=""):
         checks.append({"name": name, "pass": bool(ok), "detail": detail})
 
+    # --- QUIT_MATERIAL -------------------------------------------------------
     stock = [l.strip() for l in STOCK.split("\n\n")[0].splitlines()[2:]]
-    stock_moves = moves(stock)
-    pause = render({})
-    check("moves equal the stock moves (E and F)", moves(pause) == stock_moves, moves(pause))
-    check("net extrusion is +37.9 mm", abs(sum(e for e, _ in moves(pause)) - 37.9) < 1e-6)
-    check("default PAUSE: 13 waits of 350 ms", pause.count("G4 P350") == 13, pause.count("G4 P350"))
-    check("PAUSE=0 has no waits", not any(l.startswith("G4") for l in render({"PAUSE": "0"})))
-    check("PAUSE=500 waits 500 ms", render({"PAUSE": "500"}).count("G4 P500") == 13)
+    stock_tail = moves(stock)[1:]
+    idle = quit_()
+    check("idle: purge 100 mm like stock, same retract steps", moves(idle)[0] == (100.0, 300)
+          and moves(idle)[1:] == stock_tail, moves(idle)[:3])
+    check("idle: net extrusion +37.9 mm", abs(sum(e for e, _ in moves(idle)) - 37.9) < 1e-6)
+    inprint = quit_(state="printing")
+    check("in a print: purge 10 mm", moves(inprint)[0] == (10.0, 300), moves(inprint)[:2])
+    check("in a print: the retract is the same 62.1 mm",
+          abs(sum(e for e, _ in moves(inprint)) - (10 - 62.1)) < 1e-6)
+    check("paused counts as a print", moves(quit_(state="paused"))[0] == (10.0, 300))
+    check("PURGE overrides the state", moves(quit_({"PURGE": "30"}, state="printing"))[0] == (30.0, 300))
+    check("default PAUSE: 13 waits of 350 ms", idle.count("G4 P350") == 13, idle.count("G4 P350"))
+    check("PAUSE=0 has no waits", not any(l.startswith("G4") for l in quit_({"PAUSE": "0"})))
     check("each wait follows a move", all(
-        pause[i - 1].startswith("G1 E") for i, l in enumerate(pause) if l.startswith("G4")))
-    check("temperature: default_extruder_temp without target", "M109 S240" in render({}))
-    check("temperature: current target", "M109 S220" in render({}, target=220.0))
-    check("temperature: TEMP wins", "M109 S235" in render({"TEMP": "235"}, target=220.0))
-    check("current restored before and lowered after",
-          pause.index("RESTORE_E_CURRENT") < pause.index("M109 S240")
-          and pause.index("SET_E_MIN_CURRENT") > max(i for i, l in enumerate(pause) if l.startswith("G1 E")))
-    check("state saved and restored",
-          pause[0].startswith("SAVE_GCODE_STATE") and pause[-1].startswith("RESTORE_GCODE_STATE"))
+        idle[i - 1].startswith("G1 E") for i, l in enumerate(idle) if l.startswith("G4")))
+    check("temperature: default without target", "M109 S240" in idle)
+    check("temperature: current target", "M109 S220" in quit_(target=220.0))
+    check("temperature: TEMP wins", "M109 S235" in quit_({"TEMP": "235"}, target=220.0))
     check("temperature: a target below min_extrude_temp is ignored",
-          "M109 S240" in render({}, target=60.0) and "M109 S240" in render({}, target=169.0))
-    check("temperature: a target at min_extrude_temp is used", "M109 S170" in render({}, target=170.0))
-    free = render({}, homed="xyz")
+          "M109 S240" in quit_(target=60.0) and "M109 S240" in quit_(target=169.0))
+    check("temperature: a target at min_extrude_temp is used", "M109 S170" in quit_(target=170.0))
+    check("current restored before and lowered after", idle.index("RESTORE_E_CURRENT") < idle.index("M109 S240")
+          and idle.index("SET_E_MIN_CURRENT") > max(i for i, l in enumerate(idle) if l.startswith("G1 E")))
+    check("state saved and restored", idle[0].startswith("SAVE_GCODE_STATE") and idle[-1].startswith("RESTORE_GCODE_STATE"))
+    free = quit_(homed="xyz")
     first_e = next(i for i, l in enumerate(free) if l.startswith("G1 E"))
     check("homed: rises 10 mm and goes to X10 Y295 before any E move",
-          "G1 Z144.6 F600" in free and "G1 X10 Y295.0 F6000" in free
-          and free.index("G1 Z144.6 F600") < free.index("G1 X10 Y295.0 F6000") < first_e
-          and free.index("G90") < free.index("G1 Z144.6 F600"), free[:10])
-    check("homed: Z never goes past the axis maximum", "G1 Z330.0 F600" in render({}, homed="xyz", z=325.0))
-    check("homed: M400 before the purge", free.index("M400") < first_e)
-    check("not homed: no move, purges in place", not any(l.startswith(("G1 X", "G1 Z")) for l in render({}, homed="")))
-    check("not homed (only xy): no move", not any(l.startswith(("G1 X", "G1 Z")) for l in render({}, homed="xy")))
-    sp = (REPO / "config/kamp/Start_Print.cfg").read_text(encoding="utf-8")
-    body_sp = sp[sp.index("[gcode_macro START_PRINT]"):]
-    after = body_sp.split("gcode:", 1)[1]
-    cmds = [l.strip() for l in after.splitlines() if l.strip() and not l.strip().startswith("#")]
-    check("START_PRINT restores the extruder current first, before heating and purge",
-          cmds[0] == "RESTORE_E_CURRENT" and cmds.index("RESTORE_E_CURRENT") < min(
-              i for i, l in enumerate(cmds) if l.startswith(("CX_ROUGH_G28", "M109", "_LINE_PURGE"))), cmds[:3])
+          free.index("G90") < free.index("G1 Z144.6 F600") < free.index("G1 X10 Y295.0 F6000") < first_e
+          and free.index("M400") < first_e, free[:8])
+    check("homed: Z never goes past the axis maximum", "G1 Z330.0 F600" in quit_(homed="xyz", z=325.0))
+    check("homed: the Z limit follows the Z offset (gcode coordinates)",
+          "G1 Z329.5 F600" in quit_(homed="xyz", z=325.0, origin=0.5))
+    check("not homed: no move, purges in place",
+          not any(l.startswith(("G1 X", "G1 Z")) for l in quit_(homed="")) and not any(
+              l.startswith(("G1 X", "G1 Z")) for l in quit_(homed="xy")))
+    dry = quit_({"DRY": "1"}, homed="xyz")
+    check("DRY=1: only the move, no heat, no E, no current change",
+          "G1 X10 Y295.0 F6000" in dry and not any(
+              l.startswith(("M109", "G1 E", "RESTORE_E", "SET_E", "G4", "M83")) for l in dry), dry)
+
+    # --- OCTERA_LOAD_MATERIAL -----------------------------------------------
+    ld = load_(homed="xyz")
+    check("load: default 55 mm at 3 mm/s after heating", ld.index("M109 S240") < ld.index("G1 E55.0 F180"), ld)
+    check("load: LENGTH and TEMP", "G1 E70.0 F180" in load_({"LENGTH": "70", "TEMP": "230"}, homed="xyz")
+          and "M109 S230" in load_({"LENGTH": "70", "TEMP": "230"}, homed="xyz"))
+    check("load: never lowers the extruder current", "SET_E_MIN_CURRENT" not in ld and "RESTORE_E_CURRENT" in ld)
+    check("load: rises 10 mm, goes to the corner, then feeds",
+          ld.index("G1 Z144.6 F600") < ld.index("G1 X10 Y295.0 F6000") < ld.index("G1 E55.0 F180"))
+    ldd = load_({"DRY": "1"}, homed="xyz")
+    check("load DRY=1: moves only", "G1 X10 Y295.0 F6000" in ldd and not any(
+        l.startswith(("M109", "G1 E", "RESTORE_E", "SET_E")) for l in ldd), ldd)
+    try:
+        load_(homed="xy")
+        raised = False
+    except Raised:
+        raised = True
+    check("load: refuses without X, Y and Z homed", raised)
+    check("load: the Z limit follows the Z offset", "G1 Z329.5 F600" in load_(homed="xyz", z=325.0, origin=0.5))
+
+    # --- START_PRINT ---------------------------------------------------------
+    p = {"EXTRUDER_TEMP": "230", "BED_TEMP": "55", "LOAD": "1"}
+    s0 = start(p, prepare=0)
+
+    def idx(lines, pre):
+        return next(i for i, l in enumerate(lines) if l.startswith(pre))
+
+    check("prepare=0: restore current, bed on, home, load, nozzle clean, in this order",
+          idx(s0, "RESTORE_E_CURRENT") == 0
+          and idx(s0, "RESTORE_E_CURRENT") < idx(s0, "M140 S55") < idx(s0, "CX_ROUGH_G28")
+          < idx(s0, "OCTERA_LOAD_MATERIAL") < idx(s0, "CX_NOZZLE_CLEAR") < idx(s0, "ACCURATE_G28"), s0[:14])
+    check("prepare=0: the load gets the print temperature and the length",
+          "OCTERA_LOAD_MATERIAL LENGTH=55.0 TEMP=230" in s0)
+    check("prepare=0: LOAD_LENGTH is passed on",
+          "OCTERA_LOAD_MATERIAL LENGTH=70.0 TEMP=230" in start({**p, "LOAD_LENGTH": "70"}, prepare=0))
+    s1 = start(p, prepare=1)
+    check("prepare=1: the load comes before the purge line and without homing",
+          "CX_ROUGH_G28 EXTRUDER_TEMP=230 BED_TEMP=55" not in s1 and idx(s1, "PRINT_PREPARE_CLEAR")
+          < idx(s1, "OCTERA_LOAD_MATERIAL") < idx(s1, "_LINE_PURGE"), s1[:10])
+    plain0 = start({"EXTRUDER_TEMP": "230", "BED_TEMP": "55"}, prepare=0)
+    plain1 = start({"EXTRUDER_TEMP": "230"}, prepare=1)
+    check("no LOAD, no load", not any(l.startswith("OCTERA_LOAD") for l in plain0 + plain1))
+    check("the current is never lowered in START_PRINT", not any("SET_E_MIN_CURRENT" in l for l in s0 + s1))
     check("included from octera.cfg",
           "[include macros/octera-material.cfg]" in (REPO / "config/octera.cfg").read_text(encoding="utf-8"))
 
+    # --- installer -----------------------------------------------------------
     install = (REPO / "install.sh").read_text(encoding="utf-8")
-    check("installer comments the stock block",
-          COMMENT_LINE in install)
+    check("installer comments the stock block", COMMENT_LINE in install)
     sh = shutil.which("sh") or shutil.which("bash")
     helpers = install[install.index("say() {"):install.index("link() {")]
     cb = install[install.index("comment_block() {"):install.index("\n}\n", install.index("comment_block() {")) + 3]
@@ -138,8 +219,7 @@ def run() -> dict:
         f.write_text(STOCK, encoding="utf-8", newline="\n")
         r = str(t).replace("\\", "/")
         script = ('BACKUP="%s/b"; CHECK=0; CHANGES=0; MACROS_CFG="%s/gcode_macro.cfg"\n' % (r, r)
-                  + helpers + cb
-                  + COMMENT_LINE + "\n")
+                  + helpers + cb + COMMENT_LINE + "\n")
         done = subprocess.run([sh, "-ec", script], capture_output=True, text=True)
         left = f.read_text(encoding="utf-8")
         active = [l for l in left.splitlines() if l.startswith("[gcode_macro QUIT_MATERIAL]")]
