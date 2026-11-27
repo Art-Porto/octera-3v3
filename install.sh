@@ -157,6 +157,8 @@ if grep -q "^\[gcode_macro START_PRINT\]" "$MACROS_CFG"; then
 fi
 comment_block "$MACROS_CFG" '\[gcode_macro START_PRINT\]'
 comment_block "$MACROS_CFG" '\[gcode_macro RESUME\]'
+# QUIT_MATERIAL comes from config/macros/octera-material.cfg (adds PAUSE and TEMP).
+comment_block "$MACROS_CFG" '\[gcode_macro QUIT_MATERIAL\]'
 if grep -q "^[[:space:]]*variable_autotune_shapers:" "$MACROS_CFG"; then
   backup "$MACROS_CFG"
   change "disable stock autotune_shapers variable" \
