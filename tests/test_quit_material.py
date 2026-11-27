@@ -59,12 +59,18 @@ def macro_body() -> str:
     return "\n".join(l[2:] if l.startswith("  ") else l for l in body.splitlines())
 
 
-def render(params: dict, target: float = 0.0) -> list[str]:
+def render(params: dict, target: float = 0.0, homed: str = "", z: float = 134.6) -> list[str]:
     # Klipper's own delimiters: variables are {name}, blocks are {% %}.
     env = jinja2.Environment(trim_blocks=True, block_start_string="{%", block_end_string="%}",
                              variable_start_string="{", variable_end_string="}",
                              extensions=["jinja2.ext.do"])
-    printer = {"extruder": {"target": target}, "custom_macro": {"default_extruder_temp": 240}}
+    printer = {
+        "extruder": {"target": target},
+        "custom_macro": {"default_extruder_temp": 240},
+        "configfile": {"settings": {"extruder": {"min_extrude_temp": 170.0}}},
+        "toolhead": {"homed_axes": homed, "position": {"z": z},
+                     "axis_maximum": {"x": 300.0, "y": 300.0, "z": 330.0}},
+    }
     out = env.from_string(macro_body()).render(printer=printer, params=params)
     return [l.strip() for l in out.splitlines() if l.strip()]
 
@@ -98,6 +104,26 @@ def run() -> dict:
           and pause.index("SET_E_MIN_CURRENT") > max(i for i, l in enumerate(pause) if l.startswith("G1 E")))
     check("state saved and restored",
           pause[0].startswith("SAVE_GCODE_STATE") and pause[-1].startswith("RESTORE_GCODE_STATE"))
+    check("temperature: a target below min_extrude_temp is ignored",
+          "M109 S240" in render({}, target=60.0) and "M109 S240" in render({}, target=169.0))
+    check("temperature: a target at min_extrude_temp is used", "M109 S170" in render({}, target=170.0))
+    free = render({}, homed="xyz")
+    first_e = next(i for i, l in enumerate(free) if l.startswith("G1 E"))
+    check("homed: rises 10 mm and goes to X10 Y295 before any E move",
+          "G1 Z144.6 F600" in free and "G1 X10 Y295.0 F6000" in free
+          and free.index("G1 Z144.6 F600") < free.index("G1 X10 Y295.0 F6000") < first_e
+          and free.index("G90") < free.index("G1 Z144.6 F600"), free[:10])
+    check("homed: Z never goes past the axis maximum", "G1 Z330.0 F600" in render({}, homed="xyz", z=325.0))
+    check("homed: M400 before the purge", free.index("M400") < first_e)
+    check("not homed: no move, purges in place", not any(l.startswith(("G1 X", "G1 Z")) for l in render({}, homed="")))
+    check("not homed (only xy): no move", not any(l.startswith(("G1 X", "G1 Z")) for l in render({}, homed="xy")))
+    sp = (REPO / "config/kamp/Start_Print.cfg").read_text(encoding="utf-8")
+    body_sp = sp[sp.index("[gcode_macro START_PRINT]"):]
+    after = body_sp.split("gcode:", 1)[1]
+    cmds = [l.strip() for l in after.splitlines() if l.strip() and not l.strip().startswith("#")]
+    check("START_PRINT restores the extruder current first, before heating and purge",
+          cmds[0] == "RESTORE_E_CURRENT" and cmds.index("RESTORE_E_CURRENT") < min(
+              i for i, l in enumerate(cmds) if l.startswith(("CX_ROUGH_G28", "M109", "_LINE_PURGE"))), cmds[:3])
     check("included from octera.cfg",
           "[include macros/octera-material.cfg]" in (REPO / "config/octera.cfg").read_text(encoding="utf-8"))
 
