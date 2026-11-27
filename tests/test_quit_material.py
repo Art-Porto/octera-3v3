@@ -88,6 +88,8 @@ def render(path: Path, section: str, params: dict, **kw) -> list[str]:
         "gcode_move": {"gcode_position": {"z": kw.get("z", 134.6)},
                        "homing_origin": {"z": kw.get("origin", 0.0)}},
         "print_stats": {"state": kw.get("state", "standby")},
+        "save_variables": {"variables": ({} if kw.get("retracted") is None
+                                         else {"octera_filament_retracted": kw["retracted"]})},
         "gcode_macro START_PRINT": {"prepare": kw.get("prepare", 0)},
         "output_pin ADAPTIVE_BED_MESH": {"value": 1},
         "output_pin FULL_BED_MESH": {"value": 0},
@@ -164,23 +166,34 @@ def run() -> dict:
               l.startswith(("M109", "G1 E", "RESTORE_E", "SET_E", "G4", "M83")) for l in dry), dry)
 
     # --- OCTERA_LOAD_MATERIAL -----------------------------------------------
-    ld = load_(homed="xyz")
-    check("load: default 55 mm at 3 mm/s after heating", ld.index("M109 S240") < ld.index("G1 E55.0 F180"), ld)
-    check("load: LENGTH and TEMP", "G1 E70.0 F180" in load_({"LENGTH": "70", "TEMP": "230"}, homed="xyz")
-          and "M109 S230" in load_({"LENGTH": "70", "TEMP": "230"}, homed="xyz"))
+    ld = load_(homed="xyz", retracted=1)
+    check("load: default 65 mm (62.1 retracted + 3) at 3 mm/s after heating",
+          ld.index("M109 S240") < ld.index("G1 E65.0 F180"), ld)
+    check("load: LENGTH and TEMP", "G1 E70.0 F180" in load_({"LENGTH": "70", "TEMP": "230"}, homed="xyz", retracted=1)
+          and "M109 S230" in load_({"LENGTH": "70", "TEMP": "230"}, homed="xyz", retracted=1))
     check("load: never lowers the extruder current", "SET_E_MIN_CURRENT" not in ld and "RESTORE_E_CURRENT" in ld)
     check("load: rises 10 mm, goes to the corner, then feeds",
-          ld.index("G1 Z144.6 F600") < ld.index("G1 X10 Y295.0 F6000") < ld.index("G1 E55.0 F180"))
-    ldd = load_({"DRY": "1"}, homed="xyz")
-    check("load DRY=1: moves only", "G1 X10 Y295.0 F6000" in ldd and not any(
-        l.startswith(("M109", "G1 E", "RESTORE_E", "SET_E")) for l in ldd), ldd)
+          ld.index("G1 Z144.6 F600") < ld.index("G1 X10 Y295.0 F6000") < ld.index("G1 E65.0 F180"))
+    check("load: clears the retracted mark after feeding",
+          ld.index("G1 E65.0 F180") < ld.index("SAVE_VARIABLE VARIABLE=octera_filament_retracted VALUE=0"))
+    for name, kw in (("mark 0", {"retracted": 0}), ("no mark", {})):
+        sk = load_(homed="xyz", **kw)
+        check("load: %s skips the load, nothing moves or extrudes" % name,
+              not any(l.startswith(("G1", "M109", "RESTORE_E", "SAVE_VARIABLE", "SAVE_GCODE")) for l in sk), sk)
+    ldd = load_({"DRY": "1"}, homed="xyz", retracted=0)
+    check("load DRY=1: moves only, ignores and keeps the mark", "G1 X10 Y295.0 F6000" in ldd and not any(
+        l.startswith(("M109", "G1 E", "RESTORE_E", "SET_E", "SAVE_VARIABLE")) for l in ldd), ldd)
     try:
-        load_(homed="xy")
+        load_(homed="xy", retracted=1)
         raised = False
     except Raised:
         raised = True
     check("load: refuses without X, Y and Z homed", raised)
-    check("load: the Z limit follows the Z offset", "G1 Z329.5 F600" in load_(homed="xyz", z=325.0, origin=0.5))
+    check("load: the Z limit follows the Z offset", "G1 Z329.5 F600" in load_(homed="xyz", z=325.0, origin=0.5, retracted=1))
+    check("quit: a real run marks the filament retracted, after the retract",
+          idle.index("SAVE_VARIABLE VARIABLE=octera_filament_retracted VALUE=1") > max(
+              i for i, l in enumerate(idle) if l.startswith("G1 E")))
+    check("quit: DRY=1 leaves the mark alone", not any(l.startswith("SAVE_VARIABLE") for l in dry))
 
     # --- START_PRINT ---------------------------------------------------------
     p = {"EXTRUDER_TEMP": "230", "BED_TEMP": "55", "LOAD": "1"}
@@ -193,10 +206,10 @@ def run() -> dict:
           idx(s0, "RESTORE_E_CURRENT") == 0
           and idx(s0, "RESTORE_E_CURRENT") < idx(s0, "M140 S55") < idx(s0, "CX_ROUGH_G28")
           < idx(s0, "OCTERA_LOAD_MATERIAL") < idx(s0, "CX_NOZZLE_CLEAR") < idx(s0, "ACCURATE_G28"), s0[:14])
-    check("prepare=0: the load gets the print temperature and the length",
-          "OCTERA_LOAD_MATERIAL LENGTH=55.0 TEMP=230" in s0)
+    check("prepare=0: the load gets the print temperature and no length of its own",
+          "OCTERA_LOAD_MATERIAL TEMP=230" in s0)
     check("prepare=0: LOAD_LENGTH is passed on",
-          "OCTERA_LOAD_MATERIAL LENGTH=70.0 TEMP=230" in start({**p, "LOAD_LENGTH": "70"}, prepare=0))
+          "OCTERA_LOAD_MATERIAL LENGTH=70 TEMP=230" in start({**p, "LOAD_LENGTH": "70"}, prepare=0))
     s1 = start(p, prepare=1)
     check("prepare=1: the load comes before the purge line and without homing",
           "CX_ROUGH_G28 EXTRUDER_TEMP=230 BED_TEMP=55" not in s1 and idx(s1, "PRINT_PREPARE_CLEAR")
