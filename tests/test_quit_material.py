@@ -289,6 +289,16 @@ def run() -> dict:
         check("timelapse hook: %s -> the stock sequence, in order" % name, t == stock_seq, t)
     check("timelapse hook: not homed and no mark -> no move",
           not any(l.startswith("G1") for l in render(CFG, "END_PRINT_POINT_WITHOUT_LIFTING", {}, homed="")))
+    import configparser
+    cp = configparser.RawConfigParser(strict=False, interpolation=None)
+    try:
+        cp.read_string(CFG.read_text(encoding="utf-8"))
+        parsed = all(("gcode_macro " + n) in cp.sections() for n in (
+            "QUIT_MATERIAL", "OCTERA_LOAD_MATERIAL", "LOAD_MATERIAL", "END_PRINT_POINT_WITHOUT_LIFTING"))
+    except configparser.Error as err:
+        parsed = False
+        print(err)
+    check("octera-material.cfg parses like Klipper's config reader (no stray lines)", parsed)
     # --- installer -----------------------------------------------------------
     install = (REPO / "install.sh").read_text(encoding="utf-8")
     check("installer comments the stock block", COMMENT_LINE in install)
