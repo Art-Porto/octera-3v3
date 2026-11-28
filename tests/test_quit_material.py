@@ -188,7 +188,17 @@ def run() -> dict:
         raised = False
     except Raised:
         raised = True
-    check("load: refuses without X, Y and Z homed", raised)
+    check("load: refuses without X, Y and Z homed when it would load", raised)
+    skipped = load_(homed="", retracted=0)
+    check("load: mark 0 and not homed: no error, no move, no extrusion",
+          not any(l.startswith(("G1", "G91", "M109", "SAVE_VARIABLE")) for l in skipped), skipped)
+    check("load: no mark and not homed: skips too", not any(l.startswith("G1") for l in load_(homed="")))
+    try:
+        load_({"DRY": "1"}, homed="", retracted=0)
+        raised_dry = False
+    except Raised:
+        raised_dry = True
+    check("load: DRY=1 not homed still refuses", raised_dry)
     check("load: Z=10 but never down: Z3 -> 10, Z30 stays, Z325 with origin 0.5 stays",
           "G1 Z10.0 F600" in load_(homed="xyz", z=3.0, retracted=1)
           and "G1 Z30.0 F600" in load_(homed="xyz", z=30.0, retracted=1)
