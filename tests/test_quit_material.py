@@ -220,14 +220,61 @@ def run() -> dict:
           < idx(s1, "OCTERA_LOAD_MATERIAL") < idx(s1, "_LINE_PURGE"), s1[:10])
     plain0 = start({"EXTRUDER_TEMP": "230", "BED_TEMP": "55"}, prepare=0)
     plain1 = start({"EXTRUDER_TEMP": "230"}, prepare=1)
-    check("no LOAD, no load", not any(l.startswith("OCTERA_LOAD") for l in plain0 + plain1))
+    check("no LOAD param still goes through the load macro (it skips by the mark)",
+          any(l.startswith("OCTERA_LOAD") for l in plain0 + plain1))
     check("the current is never lowered in START_PRINT", not any("SET_E_MIN_CURRENT" in l for l in s0 + s1))
     check("included from octera.cfg",
           "[include macros/octera-material.cfg]" in (REPO / "config/octera.cfg").read_text(encoding="utf-8"))
 
+    # --- v1.3.3: lift after the last extrusion, default load, stock load -----
+    LIFT = ["G91", "G1 Z20.0 F1200", "G90"]
+
+    def has_lift(lines, at):
+        return lines[at:at + 3] == LIFT
+
+    qh = quit_(homed="xyz", z=100.0)
+    purge_i = qh.index("G1 E100.0 F300")
+    first_retract = next(i for i, l in enumerate(qh) if l.startswith("G1 E-"))
+    check("quit: lifts 20 mm after the purge and before the first retract",
+          has_lift(qh, qh.index("G91")) and purge_i < qh.index("G91") < first_retract, qh[:12])
+    check("quit: DRY=1 lifts too, without E", has_lift(quit_({"DRY": "1"}, homed="xyz", z=100.0),
+          quit_({"DRY": "1"}, homed="xyz", z=100.0).index("G91")))
+    check("quit: the lift is capped at the axis maximum (and at origin offset)",
+          "G1 Z10.0 F1200" in quit_(homed="xyz", z=310.0)
+          and "G91" not in quit_(homed="xyz", z=325.0))
+    qn = quit_(homed="")
+    check("quit: not homed, no Z move at all", not any(l.startswith(("G91", "G1 Z")) for l in qn))
+    lh = load_(homed="xyz", z=3.0, retracted=1)
+    check("load: lifts 20 mm after the feed", has_lift(lh, lh.index("G91"))
+          and lh.index("G1 E75.0 F180") < lh.index("M400", lh.index("G1 E75.0 F180")) < lh.index("G91"), lh)
+    ld_dry = load_({"DRY": "1"}, homed="xyz", z=3.0, retracted=1)
+    check("load: DRY=1 lifts too", has_lift(ld_dry, ld_dry.index("G91")))
+    check("load: skipped (mark 0) does not move or lift",
+          not any(l.startswith(("G91", "G1")) for l in load_(homed="xyz", retracted=0)))
+    sl = render(CFG, "LOAD_MATERIAL", {}, homed="xyz", z=50.0)
+    check("stock load: feeds 160 mm, clears the mark, then lifts, in this order",
+          sl.index("G1 E160 F180") < sl.index("SAVE_VARIABLE VARIABLE=octera_filament_retracted VALUE=0")
+          < sl.index("G91") and has_lift(sl, sl.index("G91")), sl)
+    check("stock load: state saved and restored, fans handled",
+          sl[0] == "LOAD_MATERIAL_CLOSE_FAN2" and any(l.startswith("SAVE_GCODE_STATE") for l in sl)
+          and sl[-1].startswith("RESTORE_GCODE_STATE"))
+    sn = render(CFG, "LOAD_MATERIAL", {}, homed="")
+    check("stock load: not homed, still feeds and clears the mark, but no Z move",
+          "G1 E160 F180" in sn and "SAVE_VARIABLE VARIABLE=octera_filament_retracted VALUE=0" in sn
+          and not any(l.startswith(("G91", "G1 Z")) for l in sn))
+    d0 = start({"EXTRUDER_TEMP": "230", "BED_TEMP": "55"}, prepare=0)
+    d1 = start({"EXTRUDER_TEMP": "230"}, prepare=1)
+    check("start: no LOAD param loads by default (before the park)",
+          idx(d0, "OCTERA_LOAD_MATERIAL") < idx(d0, "_SMART_PARK") and any(l.startswith("OCTERA_LOAD") for l in d1))
+    check("start: LOAD=0 skips it",
+          not any(l.startswith("OCTERA_LOAD") for l in start({"EXTRUDER_TEMP": "230", "LOAD": "0"}, prepare=0)
+                  + start({"EXTRUDER_TEMP": "230", "LOAD": "0"}, prepare=1)))
+
     # --- installer -----------------------------------------------------------
     install = (REPO / "install.sh").read_text(encoding="utf-8")
     check("installer comments the stock block", COMMENT_LINE in install)
+    check("installer comments the stock LOAD_MATERIAL too",
+          'comment_block "$MACROS_CFG" ' + "'" + "\[gcode_macro LOAD_MATERIAL\]" + "'" in install)
     sh = shutil.which("sh") or shutil.which("bash")
     helpers = install[install.index("say() {"):install.index("link() {")]
     cb = install[install.index("comment_block() {"):install.index("\n}\n", install.index("comment_block() {")) + 3]
