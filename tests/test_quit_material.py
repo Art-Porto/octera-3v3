@@ -172,8 +172,8 @@ def run() -> dict:
     check("load: LENGTH and TEMP", "G1 E70.0 F180" in load_({"LENGTH": "70", "TEMP": "230"}, homed="xyz", retracted=1)
           and "M109 S230" in load_({"LENGTH": "70", "TEMP": "230"}, homed="xyz", retracted=1))
     check("load: never lowers the extruder current", "SET_E_MIN_CURRENT" not in ld and "RESTORE_E_CURRENT" in ld)
-    check("load: goes to Z=10, goes to the corner, then feeds",
-          ld.index("G1 Z10.0 F600") < ld.index("G1 X10 Y295.0 F6000") < ld.index("G1 E75.0 F180"))
+    check("load: keeps Z (above 10), goes to the corner, then feeds",
+          ld.index("G1 Z134.6 F600") < ld.index("G1 X10 Y295.0 F6000") < ld.index("G1 E75.0 F180"))
     check("load: clears the retracted mark after feeding",
           ld.index("G1 E75.0 F180") < ld.index("SAVE_VARIABLE VARIABLE=octera_filament_retracted VALUE=0"))
     for name, kw in (("mark 0", {"retracted": 0}), ("no mark", {})):
@@ -189,8 +189,10 @@ def run() -> dict:
     except Raised:
         raised = True
     check("load: refuses without X, Y and Z homed", raised)
-    check("load: always Z=10, whatever the current Z", "G1 Z10.0 F600" in load_(homed="xyz", z=325.0, origin=0.5, retracted=1)
-          and "G1 Z10.0 F600" in load_(homed="xyz", z=3.0, retracted=1))
+    check("load: Z=10 but never down: Z3 -> 10, Z30 stays, Z325 with origin 0.5 stays",
+          "G1 Z10.0 F600" in load_(homed="xyz", z=3.0, retracted=1)
+          and "G1 Z30.0 F600" in load_(homed="xyz", z=30.0, retracted=1)
+          and "G1 Z325.0 F600" in load_(homed="xyz", z=325.0, origin=0.5, retracted=1))
     check("quit: a real run marks the filament retracted, after the retract",
           idle.index("SAVE_VARIABLE VARIABLE=octera_filament_retracted VALUE=1") > max(
               i for i, l in enumerate(idle) if l.startswith("G1 E")))
