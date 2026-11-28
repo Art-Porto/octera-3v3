@@ -160,6 +160,7 @@ comment_block "$MACROS_CFG" '\[gcode_macro RESUME\]'
 # QUIT_MATERIAL and LOAD_MATERIAL come from config/macros/octera-material.cfg (adds PAUSE and TEMP).
 comment_block "$MACROS_CFG" '\[gcode_macro QUIT_MATERIAL\]'
 comment_block "$MACROS_CFG" '\[gcode_macro LOAD_MATERIAL\]'
+comment_block "$MACROS_CFG" '\[gcode_macro END_PRINT_POINT_WITHOUT_LIFTING\]'
 if grep -q "^[[:space:]]*variable_autotune_shapers:" "$MACROS_CFG"; then
   backup "$MACROS_CFG"
   change "disable stock autotune_shapers variable" \

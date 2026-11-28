@@ -280,9 +280,13 @@ def run() -> dict:
           not any(l.startswith("OCTERA_LOAD") for l in start({"EXTRUDER_TEMP": "230", "LOAD": "0"}, prepare=0)
                   + start({"EXTRUDER_TEMP": "230", "LOAD": "0"}, prepare=1)))
 
+    tl = render(CFG, "END_PRINT_POINT_WITHOUT_LIFTING", {}, homed="xyz", z=11.8)
+    check("timelapse hook: no move, no extrusion, only waits", tl == ["M400"], tl)
     # --- installer -----------------------------------------------------------
     install = (REPO / "install.sh").read_text(encoding="utf-8")
     check("installer comments the stock block", COMMENT_LINE in install)
+    check("installer comments the stock timelapse hook",
+          'comment_block "$MACROS_CFG" ' + "'" + "\[gcode_macro END_PRINT_POINT_WITHOUT_LIFTING\]" + "'" in install)
     check("installer comments the stock LOAD_MATERIAL too",
           'comment_block "$MACROS_CFG" ' + "'" + "\[gcode_macro LOAD_MATERIAL\]" + "'" in install)
     sh = shutil.which("sh") or shutil.which("bash")
