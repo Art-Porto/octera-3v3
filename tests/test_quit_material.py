@@ -131,10 +131,10 @@ def run() -> dict:
           and moves(idle)[1:] == stock_tail, moves(idle)[:3])
     check("idle: net extrusion +37.9 mm", abs(sum(e for e, _ in moves(idle)) - 37.9) < 1e-6)
     inprint = quit_(state="printing")
-    check("in a print: purge 10 mm", moves(inprint)[0] == (10.0, 300), moves(inprint)[:2])
+    check("in a print: purge 100 mm as well", moves(inprint)[0] == (100.0, 300), moves(inprint)[:2])
     check("in a print: the retract is the same 62.1 mm",
-          abs(sum(e for e, _ in moves(inprint)) - (10 - 62.1)) < 1e-6)
-    check("paused counts as a print", moves(quit_(state="paused"))[0] == (10.0, 300))
+          abs(sum(e for e, _ in moves(inprint)) - 37.9) < 1e-6)
+    check("paused counts as a print", moves(quit_(state="paused"))[0] == (100.0, 300))
     check("PURGE overrides the state", moves(quit_({"PURGE": "30"}, state="printing"))[0] == (30.0, 300))
     check("default PAUSE: 13 waits of 350 ms", idle.count("G4 P350") == 13, idle.count("G4 P350"))
     check("PAUSE=0 has no waits", not any(l.startswith("G4") for l in quit_({"PAUSE": "0"})))
@@ -167,15 +167,15 @@ def run() -> dict:
 
     # --- OCTERA_LOAD_MATERIAL -----------------------------------------------
     ld = load_(homed="xyz", retracted=1)
-    check("load: default 65 mm (62.1 retracted + 3) at 3 mm/s after heating",
-          ld.index("M109 S240") < ld.index("G1 E65.0 F180"), ld)
+    check("load: default 75 mm (62.1 retracted + 12.9) at 3 mm/s after heating",
+          ld.index("M109 S240") < ld.index("G1 E75.0 F180"), ld)
     check("load: LENGTH and TEMP", "G1 E70.0 F180" in load_({"LENGTH": "70", "TEMP": "230"}, homed="xyz", retracted=1)
           and "M109 S230" in load_({"LENGTH": "70", "TEMP": "230"}, homed="xyz", retracted=1))
     check("load: never lowers the extruder current", "SET_E_MIN_CURRENT" not in ld and "RESTORE_E_CURRENT" in ld)
-    check("load: rises 10 mm, goes to the corner, then feeds",
-          ld.index("G1 Z144.6 F600") < ld.index("G1 X10 Y295.0 F6000") < ld.index("G1 E65.0 F180"))
+    check("load: goes to Z=10, goes to the corner, then feeds",
+          ld.index("G1 Z10.0 F600") < ld.index("G1 X10 Y295.0 F6000") < ld.index("G1 E75.0 F180"))
     check("load: clears the retracted mark after feeding",
-          ld.index("G1 E65.0 F180") < ld.index("SAVE_VARIABLE VARIABLE=octera_filament_retracted VALUE=0"))
+          ld.index("G1 E75.0 F180") < ld.index("SAVE_VARIABLE VARIABLE=octera_filament_retracted VALUE=0"))
     for name, kw in (("mark 0", {"retracted": 0}), ("no mark", {})):
         sk = load_(homed="xyz", **kw)
         check("load: %s skips the load, nothing moves or extrudes" % name,
@@ -189,7 +189,8 @@ def run() -> dict:
     except Raised:
         raised = True
     check("load: refuses without X, Y and Z homed", raised)
-    check("load: the Z limit follows the Z offset", "G1 Z329.5 F600" in load_(homed="xyz", z=325.0, origin=0.5, retracted=1))
+    check("load: always Z=10, whatever the current Z", "G1 Z10.0 F600" in load_(homed="xyz", z=325.0, origin=0.5, retracted=1)
+          and "G1 Z10.0 F600" in load_(homed="xyz", z=3.0, retracted=1))
     check("quit: a real run marks the filament retracted, after the retract",
           idle.index("SAVE_VARIABLE VARIABLE=octera_filament_retracted VALUE=1") > max(
               i for i, l in enumerate(idle) if l.startswith("G1 E")))
@@ -202,10 +203,11 @@ def run() -> dict:
     def idx(lines, pre):
         return next(i for i, l in enumerate(lines) if l.startswith(pre))
 
-    check("prepare=0: restore current, bed on, home, load, nozzle clean, in this order",
+    check("prepare=0: restore current, bed on, home, nozzle clean, mesh, load, park, purge line, in this order",
           idx(s0, "RESTORE_E_CURRENT") == 0
           and idx(s0, "RESTORE_E_CURRENT") < idx(s0, "M140 S55") < idx(s0, "CX_ROUGH_G28")
-          < idx(s0, "OCTERA_LOAD_MATERIAL") < idx(s0, "CX_NOZZLE_CLEAR") < idx(s0, "ACCURATE_G28"), s0[:14])
+          < idx(s0, "CX_NOZZLE_CLEAR") < idx(s0, "ACCURATE_G28") < idx(s0, "OCTERA_MESH_REUSE_OR_CALIBRATE")
+          < idx(s0, "OCTERA_LOAD_MATERIAL") < idx(s0, "_SMART_PARK") < idx(s0, "_LINE_PURGE"), s0)
     check("prepare=0: the load gets the print temperature and no length of its own",
           "OCTERA_LOAD_MATERIAL TEMP=230" in s0)
     check("prepare=0: LOAD_LENGTH is passed on",
