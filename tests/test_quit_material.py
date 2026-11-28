@@ -79,12 +79,13 @@ def render(path: Path, section: str, params: dict, **kw) -> list[str]:
     env.globals["action_raise_error"] = action_raise_error
     env.globals["action_respond_info"] = lambda msg: ""
     printer = {
-        "extruder": {"target": kw.get("target", 0.0)},
+        "extruder": {"target": kw.get("target", 0.0), "can_extrude": "True"},
+        "gcode_macro PAUSE": {"extrude": 5.0},
         "custom_macro": {"default_extruder_temp": 240, "default_bed_temp": 55, "g28_ext_temp": 140},
         "configfile": {"settings": {"extruder": {"min_extrude_temp": 170.0},
                                     "printer": {"max_accel": 5000}}},
         "toolhead": {"homed_axes": kw.get("homed", ""),
-                     "axis_maximum": {"x": 300.0, "y": 300.0, "z": 330.0}},
+                     "axis_maximum": {"x": 304.0, "y": 305.0, "z": 330.0}},
         "gcode_move": {"gcode_position": {"z": kw.get("z", 134.6)},
                        "homing_origin": {"z": kw.get("origin", 0.0)}},
         "print_stats": {"state": kw.get("state", "standby")},
@@ -151,8 +152,8 @@ def run() -> dict:
     check("state saved and restored", idle[0].startswith("SAVE_GCODE_STATE") and idle[-1].startswith("RESTORE_GCODE_STATE"))
     free = quit_(homed="xyz")
     first_e = next(i for i, l in enumerate(free) if l.startswith("G1 E"))
-    check("homed: rises 10 mm and goes to X10 Y295 before any E move",
-          free.index("G90") < free.index("G1 Z144.6 F600") < free.index("G1 X10 Y295.0 F6000") < first_e
+    check("homed: rises 10 mm and goes to X10 Y300 before any E move",
+          free.index("G90") < free.index("G1 Z144.6 F600") < free.index("G1 X10 Y300.0 F6000") < first_e
           and free.index("M400") < first_e, free[:8])
     check("homed: Z never goes past the axis maximum", "G1 Z330.0 F600" in quit_(homed="xyz", z=325.0))
     check("homed: the Z limit follows the Z offset (gcode coordinates)",
@@ -162,7 +163,7 @@ def run() -> dict:
               l.startswith(("G1 X", "G1 Z")) for l in quit_(homed="xy")))
     dry = quit_({"DRY": "1"}, homed="xyz")
     check("DRY=1: only the move, no heat, no E, no current change",
-          "G1 X10 Y295.0 F6000" in dry and not any(
+          "G1 X10 Y300.0 F6000" in dry and not any(
               l.startswith(("M109", "G1 E", "RESTORE_E", "SET_E", "G4", "M83")) for l in dry), dry)
 
     # --- OCTERA_LOAD_MATERIAL -----------------------------------------------
@@ -173,7 +174,7 @@ def run() -> dict:
           and "M109 S230" in load_({"LENGTH": "70", "TEMP": "230"}, homed="xyz", retracted=1))
     check("load: never lowers the extruder current", "SET_E_MIN_CURRENT" not in ld and "RESTORE_E_CURRENT" in ld)
     check("load: keeps Z (above 10), goes to the corner, then feeds",
-          ld.index("G1 Z134.6 F600") < ld.index("G1 X10 Y295.0 F6000") < ld.index("G1 E75.0 F180"))
+          ld.index("G1 Z134.6 F600") < ld.index("G1 X10 Y300.0 F6000") < ld.index("G1 E75.0 F180"))
     check("load: clears the retracted mark after feeding",
           ld.index("G1 E75.0 F180") < ld.index("SAVE_VARIABLE VARIABLE=octera_filament_retracted VALUE=0"))
     for name, kw in (("mark 0", {"retracted": 0}), ("no mark", {})):
@@ -181,7 +182,7 @@ def run() -> dict:
         check("load: %s skips the load, nothing moves or extrudes" % name,
               not any(l.startswith(("G1", "M109", "RESTORE_E", "SAVE_VARIABLE", "SAVE_GCODE")) for l in sk), sk)
     ldd = load_({"DRY": "1"}, homed="xyz", retracted=0)
-    check("load DRY=1: moves only, ignores and keeps the mark", "G1 X10 Y295.0 F6000" in ldd and not any(
+    check("load DRY=1: moves only, ignores and keeps the mark", "G1 X10 Y300.0 F6000" in ldd and not any(
         l.startswith(("M109", "G1 E", "RESTORE_E", "SET_E", "SAVE_VARIABLE")) for l in ldd), ldd)
     try:
         load_(homed="xy", retracted=1)
@@ -280,8 +281,14 @@ def run() -> dict:
           not any(l.startswith("OCTERA_LOAD") for l in start({"EXTRUDER_TEMP": "230", "LOAD": "0"}, prepare=0)
                   + start({"EXTRUDER_TEMP": "230", "LOAD": "0"}, prepare=1)))
 
-    tl = render(CFG, "END_PRINT_POINT_WITHOUT_LIFTING", {}, homed="xyz", z=11.8)
-    check("timelapse hook: no move, no extrusion, only waits", tl == ["M400"], tl)
+    tl1 = render(CFG, "END_PRINT_POINT_WITHOUT_LIFTING", {}, homed="xyz", z=11.8, retracted=1)
+    check("timelapse hook: mark 1 (after QUIT) -> only M400", tl1 == ["M400"], tl1)
+    stock_seq = ["G91", "G1 E-1.0 F180", "G1 E-5.0 F4000", "G1 Z2.0 F600", "G90", "G1 X294.0 Y152.5 F12000"]
+    for name, kw in (("mark 0", {"retracted": 0}), ("no mark", {})):
+        t = render(CFG, "END_PRINT_POINT_WITHOUT_LIFTING", {}, homed="xyz", z=11.8, **kw)
+        check("timelapse hook: %s -> the stock sequence, in order" % name, t == stock_seq, t)
+    check("timelapse hook: not homed and no mark -> no move",
+          not any(l.startswith("G1") for l in render(CFG, "END_PRINT_POINT_WITHOUT_LIFTING", {}, homed="")))
     # --- installer -----------------------------------------------------------
     install = (REPO / "install.sh").read_text(encoding="utf-8")
     check("installer comments the stock block", COMMENT_LINE in install)
