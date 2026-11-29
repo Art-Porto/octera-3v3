@@ -81,6 +81,8 @@ def render(path: Path, section: str, params: dict, **kw) -> list[str]:
     printer = {
         "extruder": {"target": kw.get("target", 0.0), "can_extrude": "True"},
         "gcode_macro PAUSE": {"extrude": 5.0},
+        "gcode_macro PRINTER_PARAM": {"hotend_temp": kw.get("hotend", 0)},
+        "pause_resume": {"is_paused": kw.get("paused", False)},
         "custom_macro": {"default_extruder_temp": 240, "default_bed_temp": 55, "g28_ext_temp": 140},
         "configfile": {"settings": {"extruder": {"min_extrude_temp": 170.0},
                                     "printer": {"max_accel": 5000}}},
@@ -102,7 +104,7 @@ def render(path: Path, section: str, params: dict, **kw) -> list[str]:
 
 
 def quit_(params=None, **kw):
-    return render(CFG, "QUIT_MATERIAL", params or {}, **kw)
+    return render(CFG, "OCTERA_QUIT_MATERIAL", params or {}, **kw)
 
 
 def load_(params=None, **kw):
@@ -262,17 +264,47 @@ def run() -> dict:
     check("load: DRY=1 lifts too", has_lift(ld_dry, ld_dry.index("G91")))
     check("load: skipped (mark 0) does not move or lift",
           not any(l.startswith(("G91", "G1")) for l in load_(homed="xyz", retracted=0)))
-    sl = render(CFG, "LOAD_MATERIAL", {}, homed="xyz", z=50.0)
+    sl = render(CFG, "OCTERA_PANEL_LOAD_MATERIAL", {}, homed="xyz", z=50.0)
     check("stock load: feeds 160 mm, clears the mark, then lifts, in this order",
           sl.index("G1 E160 F180") < sl.index("SAVE_VARIABLE VARIABLE=octera_filament_retracted VALUE=0")
           < sl.index("G91") and has_lift(sl, sl.index("G91")), sl)
     check("stock load: state saved and restored, fans handled",
           sl[0] == "LOAD_MATERIAL_CLOSE_FAN2" and any(l.startswith("SAVE_GCODE_STATE") for l in sl)
           and sl[-1].startswith("RESTORE_GCODE_STATE"))
-    sn = render(CFG, "LOAD_MATERIAL", {}, homed="")
+    sn = render(CFG, "OCTERA_PANEL_LOAD_MATERIAL", {}, homed="")
     check("stock load: not homed, still feeds and clears the mark, but no Z move",
           "G1 E160 F180" in sn and "SAVE_VARIABLE VARIABLE=octera_filament_retracted VALUE=0" in sn
           and not any(l.startswith(("G91", "G1 Z")) for l in sn))
+    # --- the touchscreen runs the stock names by sending their lines raw ------------
+    # (seen 2026-11-28: Jinja blocks and unknown {names} arrive as they are, the
+    # screen stuck on RETRACT). Each stock-name body must be plain G-code lines.
+    plain = re.compile(r"[A-Z][A-Z0-9_]*( [A-Z_0-9]+=[^\s{}%]+)*")
+    for stock, real in (("QUIT_MATERIAL", "OCTERA_QUIT_MATERIAL"), ("LOAD_MATERIAL", "OCTERA_PANEL_LOAD_MATERIAL")):
+        raw = body_of(CFG, stock)
+        lines = [l.strip() for l in raw.splitlines() if l.strip() and not l.strip().startswith("#")]
+        check("screen: %s body is only plain lines (no Jinja blocks, no braces)" % stock,
+              lines and not any(c in raw for c in "{}%") and all(plain.fullmatch(l) for l in lines), lines)
+        check("screen: %s runs %s" % (stock, real), lines == [real], lines)
+    # --- temperature during a pause --------------------------------------------------
+    def m109(lines):
+        return [l for l in lines if l.startswith("M109")]
+    check("pause: quit without TEMP uses the temperature the PAUSE saved",
+          m109(quit_(homed="xyz", paused=True, hotend=225, target=140)) == ["M109 S225"])
+    check("pause: quit with the saved temperature below min_extrude_temp falls back to 240",
+          m109(quit_(homed="xyz", paused=True, hotend=150, target=140)) == ["M109 S240"])
+    check("pause: quit with nothing saved falls back to 240",
+          m109(quit_(homed="xyz", paused=True, hotend=0, target=140)) == ["M109 S240"])
+    check("pause: explicit TEMP wins",
+          m109(quit_({"TEMP": "200"}, homed="xyz", paused=True, hotend=225)) == ["M109 S200"])
+    check("no pause: quit keeps the target (>= min) and the 240 default, ignoring a stale saved value",
+          m109(quit_(homed="xyz", target=220, hotend=225)) == ["M109 S220"]
+          and m109(quit_(homed="xyz", target=0, hotend=225)) == ["M109 S240"])
+    check("pause: load uses the saved temperature; stale value outside a pause is ignored",
+          m109(load_(homed="xyz", retracted=1, paused=True, hotend=225, target=140)) == ["M109 S225"]
+          and m109(load_(homed="xyz", retracted=1, hotend=225, target=0)) == ["M109 S240"])
+    check("pause: panel load uses the saved temperature, else the 240 default",
+          m109(render(CFG, "OCTERA_PANEL_LOAD_MATERIAL", {}, homed="xyz", z=50.0, paused=True, hotend=225)) == ["M109 S225"]
+          and m109(render(CFG, "OCTERA_PANEL_LOAD_MATERIAL", {}, homed="xyz", z=50.0, hotend=225)) == ["M109 S240"])
     d0 = start({"EXTRUDER_TEMP": "230", "BED_TEMP": "55"}, prepare=0)
     d1 = start({"EXTRUDER_TEMP": "230"}, prepare=1)
     check("start: no LOAD param loads by default (before the park)",
@@ -294,7 +326,8 @@ def run() -> dict:
     try:
         cp.read_string(CFG.read_text(encoding="utf-8"))
         parsed = all(("gcode_macro " + n) in cp.sections() for n in (
-            "QUIT_MATERIAL", "OCTERA_LOAD_MATERIAL", "LOAD_MATERIAL", "END_PRINT_POINT_WITHOUT_LIFTING"))
+            "QUIT_MATERIAL", "OCTERA_QUIT_MATERIAL", "OCTERA_LOAD_MATERIAL", "LOAD_MATERIAL",
+            "OCTERA_PANEL_LOAD_MATERIAL", "END_PRINT_POINT_WITHOUT_LIFTING"))
     except configparser.Error as err:
         parsed = False
         print(err)
