@@ -23,6 +23,7 @@ SUITES = [
     "tests/test_supervisorctl_shim.py",
     "tests/test_first_layer.py",
     "tests/test_quit_material.py",
+    "tests/test_ws_guard.py",
 ]
 
 

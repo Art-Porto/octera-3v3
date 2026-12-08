@@ -185,6 +185,21 @@ for env in octoeverywhere-env octoapp-env; do
   fi
 done
 
+# --- Moonraker websocket guard + memory series -----------------------------
+# A component, loaded by the [octera_ws_guard] section; needs a Moonraker
+# restart (supervisorctl restart moonraker) with the printer stopped.
+MR_COMPONENTS="$ROOT/usr/data/moonraker/moonraker/moonraker/components"
+if [ -d "$MR_COMPONENTS" ]; then
+  link "/usr/data/octera/moonraker/components/octera_ws_guard.py" "$MR_COMPONENTS/octera_ws_guard.py"
+fi
+if [ -f "$MOONRAKER_CFG" ] && ! grep -q "^\[octera_ws_guard\]" "$MOONRAKER_CFG"; then
+  backup "$MOONRAKER_CFG"
+  add_ws_guard() { printf '
+[octera_ws_guard]
+' >> "$MOONRAKER_CFG"; }
+  change "enable [octera_ws_guard] in moonraker.conf" add_ws_guard
+fi
+
 # --- Moonraker update manager ---------------------------------------------
 if [ -f "$MOONRAKER_CFG" ]; then
   if grep -q "^\[update_manager Creality-Helper-Script\]" "$MOONRAKER_CFG"; then
