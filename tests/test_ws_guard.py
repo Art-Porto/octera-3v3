@@ -358,6 +358,40 @@ check("install.sh links the component into Moonraker's components",
 check("install.sh adds the [octera_ws_guard] section", "[octera_ws_guard]" in install)
 check("base/moonraker.conf carries the section", "[octera_ws_guard]" in base)
 
+# --- installer: .git/info/exclude of the Moonraker repo -----------------------
+import shutil
+import subprocess
+sh = shutil.which("sh") or shutil.which("bash")
+helpers = install[install.index("say() {"):install.index("comment_block() {")]
+start = install.index("MR_GIT=")
+block = install[start:install.index("if [ -f \"$MOONRAKER_CFG\" ] && ! grep -q", start)]
+if sh:
+    with tempfile.TemporaryDirectory() as td:
+        r = td.replace("\\", "/")
+        git = Path(td, "usr/data/moonraker/moonraker/.git")
+        (git / "info").mkdir(parents=True)
+        (git / "info" / "exclude").write_bytes(b"# comment\n")
+        script = ('ROOT="' + r + '"; BACKUP="' + r + '/b"; CHECK=@CHECK@; CHANGES=0\n'
+                  + helpers + block + 'echo "changes=$CHANGES"'+'\n')
+        def run_block(check):
+            return subprocess.run([sh, "-c", script.replace("@CHECK@", str(check))], capture_output=True,
+                                  text=True).stdout
+        exc = git / "info" / "exclude"
+        out = run_block(1)
+        check("exclude: --check lists the change and writes nothing",
+              "changes=1" in out and "moonraker/components/octera_ws_guard.py" not in exc.read_text(), out)
+        out = run_block(0)
+        check("exclude: first run adds the path once",
+              "changes=1" in out and exc.read_text().splitlines().count(
+                  "moonraker/components/octera_ws_guard.py") == 1, out)
+        out = run_block(0)
+        check("exclude: second run changes nothing, no duplicate",
+              "changes=0" in out and exc.read_text().splitlines().count(
+                  "moonraker/components/octera_ws_guard.py") == 1, out)
+        check("exclude: the original comment line is kept", exc.read_text().startswith("# comment"))
+else:
+    check("exclude: sh available for the installer test", False, "no sh")
+
 failed = [r for r in results if not r["pass"]]
 print(json.dumps({"pass": not failed, "checks": results if failed else len(results),
                   "failed": failed}, indent=2))

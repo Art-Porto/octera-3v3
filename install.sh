@@ -192,6 +192,17 @@ MR_COMPONENTS="$ROOT/usr/data/moonraker/moonraker/moonraker/components"
 if [ -d "$MR_COMPONENTS" ]; then
   link "/usr/data/octera/moonraker/components/octera_ws_guard.py" "$MR_COMPONENTS/octera_ws_guard.py"
 fi
+# The link must not show up as an untracked file in Moonraker's own repository
+# (the update manager would flag it, and a "Recover" would delete the link).
+MR_GIT="$ROOT/usr/data/moonraker/moonraker/.git"
+MR_EXCLUDE="$MR_GIT/info/exclude"
+MR_REL="moonraker/components/octera_ws_guard.py"
+if [ -d "$MR_GIT" ] && ! grep -qxF "$MR_REL" "$MR_EXCLUDE" 2>/dev/null; then
+  backup "$MR_EXCLUDE"
+  add_mr_exclude() { mkdir -p "$MR_GIT/info"; printf '%s
+' "$MR_REL" >> "$MR_EXCLUDE"; }
+  change "hide the guard link from the Moonraker repo (.git/info/exclude)" add_mr_exclude
+fi
 if [ -f "$MOONRAKER_CFG" ] && ! grep -q "^\[octera_ws_guard\]" "$MOONRAKER_CFG"; then
   backup "$MOONRAKER_CFG"
   add_ws_guard() { printf '
